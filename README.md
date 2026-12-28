@@ -1,5 +1,82 @@
 # Outlet Visit Manager (BDM-First Field Visit System)
 
+## Quick Start (One Command)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+Run the command above **from the repository root** (the folder containing `run.ps1`). It works regardless of what your current terminal directory is, because `run.ps1` resolves every path relative to its own location.
+
+### Prerequisites
+- **Windows PowerShell 5.1+** (or PowerShell 7+) on **Windows**. `run.ps1` is a Windows launcher (uses `.venv\Scripts\python.exe` and `taskkill`). On macOS/Linux, use the [manual startup fallback](#manual-startup-fallback) below.
+- **Python 3.10 or newer** on `PATH` (`python`, or the `py -3` launcher). Verified on **Python 3.12.0**. If `python` is the Microsoft Store alias, either disable that App Execution Alias or install Python from https://www.python.org/downloads/ with **"Add python.exe to PATH"** checked.
+- **Node.js 18+ and npm** on `PATH` (npm ships with Node.js). Verified on **Node v24.21.0, npm 11.19.0**. Install LTS from https://nodejs.org/ if missing.
+- **Internet access on the first run** to download pip and npm packages. **No `.env` file, API keys, Docker, or external database server is needed.**
+
+### What `run.ps1` installs and starts
+1. Verifies Python (3.10+), Node.js (18+) and npm versions, and checks that **ports `8000` and `5173` are free**. If either port is occupied, it prints the occupying PID(s) and process name(s) and exits with code `1` — **it never kills unrelated processes** and never changes files in that check.
+2. Creates a Python virtual environment at `<repo>\.venv` **if missing** and runs `pip install -r backend/requirements.txt` (`fastapi==0.115.6`, `uvicorn==0.34.0`).
+3. Runs `npm ci` in `frontend/` **only when frontend dependencies are missing** (`node_modules` or Vite absent).
+4. Resolves the database path from `OVM_DB_PATH` if set, otherwise `backend\outlet_visit_manager.db`. **Only if that database file does not exist**, it runs the existing `backend/scripts/import_csv.py` (which calls `init_db` and upserts the four CSVs: `12` BDMs, `820` outlets, `2,142` billing rows, `5,904` historical visits). **If the database already exists, CSV import is skipped and the database is never overwritten, reset, or modified by startup.** App startup itself only runs non-destructive `CREATE ... IF NOT EXISTS`.
+5. Starts **FastAPI** (`uvicorn app.main:app`) on `http://127.0.0.1:8000` and **Vite** on `http://127.0.0.1:5173` (`--strictPort`), waits for `/health` and the frontend to respond, and **opens `http://localhost:5173` in your default browser**.
+6. Keeps both servers running until you stop the launcher.
+
+### Expected startup time
+- **First run (clean checkout, no `.venv`, `node_modules` or database):** measured end-to-end with `run.ps1` on this machine to the `"Application is running!"` banner in **47.11 s** (with pip/npm package download caches already populated on this machine). On a fully uncached machine downloading packages over the internet, allow roughly **2–4 minutes** (Phase 14 measured `pip install` 84.8 s and `npm ci` 21.5 s even with partial caching). Both are well under the **15-minute** target. See Section 6 for details.
+- **Subsequent runs (`.venv`, `node_modules` and database present):** measured **9.19 s** on this machine (`pip` checks already-satisfied requirements, `npm ci` and CSV import are skipped, existing database is opened without modification, then servers start and the browser opens).
+
+### How to stop the application
+- Click/focus the PowerShell window running `run.ps1` and press **`Ctrl+C`** (or close the launcher's console window).
+- `run.ps1` handles console stop signals through its `try/finally` cleanup, stopping both child process trees and printing `Shutdown complete. Ports 8000 and 5173 released.` It also places both child processes in a Windows **Job Object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so if the launcher process itself is terminated forcibly or its console window is closed, both servers are still terminated by the OS.
+- The launcher never stops processes it did not start. (If you used manual startup instead, press `Ctrl+C` in each server terminal.)
+
+### Manual startup fallback
+Use this on non-Windows machines, if you prefer two separate terminal windows, or if `run.ps1` is blocked by local policy:
+
+**First-time setup (PowerShell, from repo root):**
+```powershell
+python -m venv .venv
+# Call the venv Python directly (no Activate.ps1 / execution-policy step required):
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+# Import CSVs ONCE for a new database (do not delete or re-import over a DB you want to keep):
+.\.venv\Scripts\python.exe backend\scripts\import_csv.py --data-dir .\data --db-path .\backend\outlet_visit_manager.db
+
+Push-Location frontend
+npm ci
+Pop-Location
+```
+bash equivalent:
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+(cd backend && ../.venv/bin/python scripts/import_csv.py)
+(cd frontend && npm ci)
+```
+
+**Start both servers (two terminals, or two background processes):**
+```powershell
+# Terminal 1 — FastAPI on port 8000
+Set-Location backend
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 — Vite dev server on port 5173 (CORS allows 5173, NOT 5174)
+Set-Location frontend
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+Open `http://localhost:5173` (or `http://127.0.0.1:5173`). Verify API health at `http://localhost:8000/health` and Swagger docs at `http://localhost:8000/docs`. To stop, press **`Ctrl+C`** in each server terminal.
+
+### Existing limitations and assumptions (summary)
+- All CSV data is **simulated/anonymized** for this assignment. **No authentication or RBAC** exists: BDM selection is application context, not verified identity, and audit logs record application activity — **not** physical proof that an outlet was visited.
+- **GPS, route optimisation, push notifications and offline sync are not implemented** (deliberate omissions).
+- **Single-instance SQLite assumption:** run **one** backend instance against the DB file. Do not run two launchers/backends against the same SQLite file concurrently.
+- `run.ps1` uses fixed ports **8000** (backend) and **5173** (frontend) to match the backend's CORS allowlist (`5173` and `4173`). If you already have this app (or another program) running on `8000` or `5173` — for example a previously started dev server — stop it first or use its already-open browser tab.
+- First run requires internet access for `pip`/`npm`; `run.ps1` runs Vite in **dev mode** (`npm run dev` equivalent via Vite's binary), so it does not require a prior `npm run build`.
+- Other known limitations (Explorer `Nellai`/`Tirunelveli` filter split, no in-app audit panel, `npm run lint` pre-existing findings, etc.) are listed in full in [Sections 10 and 11](#11-known-limitations).
+
+---
+
+
 A full-stack web application for Business Development Managers (BDMs) distributing Apple iPhones across Tamil Nadu retail outlets, with a secondary visibility view for management.
 
 - **Primary user:** BDM in the field — find assigned outlets that need attention, review billing and past visit context before talking to the retailer, record a structured visit with minimal typing, and resume unfinished visits.
@@ -187,6 +264,7 @@ BDM_Intersect/
 ├── AI-USAGE.md                       # Honest disclosure of AI tools, tasks, verification and mistakes
 ├── DEMO_SCRIPT.md                    # Timed ~5-minute demo script using actual CSV rows (OA0415 / BDM006)
 ├── DATA_ANALYSIS.md                  # Phase 1 inspection of the 4 CSVs (quality issues, aliases, relationships)
+├── run.ps1                           # One-command Windows launcher (setup, DB-if-missing import, FastAPI 8000 + Vite 5173)
 ├── .gitignore                        # Excludes env files, venvs, node_modules, dist, DBs/WAL, logs, backups
 ├── backups/                          # (gitignored, created on demand) verified SQLite backup files
 ├── data/                             # Supplied CSVs — treated as read-only source of truth, never modified
@@ -240,7 +318,8 @@ BDM_Intersect/
 ### Clean setup (< 15 minutes; verified in an isolated clean copy)
 
 The commands below were executed from a fresh copy containing only source files and CSVs (no `.venv`, `node_modules`, `dist` or `.db`), in an isolated temporary directory. Measured times on this machine:
-- Fresh venv + `pip install -r requirements.txt`: **84.8 s**
+- **One-command `run.ps1` (Phase 15 final script, fresh clean copy, launched from a non-repo working directory as well as repo root):** **47.11 s** cold to `"Application is running!"` (warm pip/npm download caches) and **9.19 s** warm restart on an existing DB (skips `npm ci` and CSV import; all 8 tables byte-identical before/after startup). Full details in [Quick Start](#quick-start-one-command).
+- Fresh venv + `pip install -r requirements.txt` (Phase 14 manual steps): **84.8 s**
 - `npm ci`: **21.5 s** (exit 0)
 - CSV import (run twice to confirm idempotency): a few seconds per run
 - Frontend production build: **~2.05 s**
