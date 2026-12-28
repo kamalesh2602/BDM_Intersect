@@ -1,0 +1,26 @@
+node_modules/
+
+.venv/
+venv/
+__pycache__/
+
+.env/
+.env
+.env.*
+!.env.example
+
+build/
+dist/
+
+# SQLite databases, WAL/SHM sidecars and local backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+
+# Logs and generated import reports
+*.log
+logs/
+backend/import_summary.json
